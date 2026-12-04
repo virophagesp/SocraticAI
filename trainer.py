@@ -190,6 +190,21 @@ class Head(nn.Module):
         # perform the weighted aggregation of the values
         return weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, N_EMBD) -> (<= BLOCK_SIZE, N_EMBD)
 
+    def forward_generate_front(self, head_input):
+        """  """
+
+        # split the merged qkv layer into separate query key and value
+        query, key, value = self.qkv(head_input).chunk(3, dim=-1) # all three are (<= BLOCK_SIZE, HEAD_SIZE)
+        # compute attention scores ("affinities")
+        weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
+        weight = weight.masked_fill(
+            self.tril[:len(weight), :len(weight)] == 0,
+            float('-inf')
+        )  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
+        weight = F.softmax(weight, dim=-1)  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
+        # perform the weighted aggregation of the values
+        return weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, HEAD_SIZE) -> (<= BLOCK_SIZE, HEAD_SIZE)
+
     def forward_generate(self, head_input):
         """  """
 
@@ -240,6 +255,14 @@ class MultiHeadAttention(nn.Module):
         output = self.project(output) # (<= BLOCK_SIZE, N_EMBD)
         return output
 
+    def forward_generate_front(self, logits):
+        """  """
+
+        output = self.LayerNormal(logits) # (<= BLOCK_SIZE, N_EMBD)
+        output = torch.cat([self.heads[h].forward_generate_front(output) for h in range(N_HEAD)], dim=-1) # (<= BLOCK_SIZE, N_EMBD)
+        output = self.project(output) # (<= BLOCK_SIZE, N_EMBD)
+        return output
+
     def forward_generate(self, logits):
         """  """
 
@@ -281,6 +304,15 @@ class Block(nn.Module):
 
         # apply multihead attention
         logits = logits + self.SelfAttention(logits)  # (<= BLOCK_SIZE, N_EMBD)
+        # apply feed forward
+        logits = logits + self.FeedFoward(logits)  # (<= BLOCK_SIZE, N_EMBD)
+        return logits
+
+    def forward_generate_front(self, logits):
+        """  """
+
+        # apply multihead attention
+        logits = logits + self.SelfAttention.forward_generate_front(logits)  # (<= BLOCK_SIZE, N_EMBD)
         # apply feed forward
         logits = logits + self.FeedFoward(logits)  # (<= BLOCK_SIZE, N_EMBD)
         return logits
@@ -360,7 +392,8 @@ class GPTLanguageModel(nn.Module):
         while context.tolist()[-1] != vocab_to_int['"']:
             # get the predictions focus only on the last time step
             logits = token_embed + position_embed  # (<= BLOCK_SIZE, N_EMBD)
-            for index in range(N_LAYER-1):
+            logits = self.blocks[0].forward_generate_front(logits)  # (<= BLOCK_SIZE, N_EMBD)
+            for index in range(1, N_LAYER-1):
                 logits = self.blocks[index].forward_generate(logits)  # (<= BLOCK_SIZE, N_EMBD)
             logits = self.blocks[N_LAYER-1].forward_generate_end(logits)  # (N_EMBD)
             logits = self.FinalLayerNormal(logits)  # (N_EMBD)
