@@ -10,7 +10,7 @@ import ctypes
 # The batch size is how many independent sequences will we process in parallel
 BATCH_SIZE = 64
 # The maximum context length for predictions
-BLOCK_SIZE = 256
+BLOCK_SIZE = 512
 # Maximum iterations of training
 MAX_ITERS = 1000
 # Beginning model's amount of iterations
@@ -67,21 +67,8 @@ def encode(string):
 
     string_index = 0
     while string_index < len(string):
-        word_index = 0
-
-        # check if next part is a word in the list of words
-        while word_index < len(words):
-            word = words[word_index]
-            if string[string_index: string_index + len(word)] == word:
-                tokens.append(vocab_to_int[word])
-                string_index += len(word)
-                break
-            word_index += 1
-
-        # append single character token if no word was added
-        if word_index == len(words):
-            tokens.append(vocab_to_int[string[string_index]])
-            string_index += 1
+        tokens.append(vocab_to_int[string[string_index]])
+        string_index += 1
 
     return tokens
 
@@ -114,24 +101,6 @@ def raw_to_processed(raw_data):
 raw_training_data = json.load(open('questions.json', 'r'))
 raw_testing_data = json.load(open('testing.json', 'r'))
 
-# Here are all the words that are common for every question and answer
-# they will be converted to singular tokens
-# to improve performance without increasing block size
-words = [
-    'question: "',
-    'what',
-    'why',
-    'where',
-    'how',
-    'should',
-    '?"\nanswer: "i don\'t know',
-    'could',
-    'you',
-    'explain',
-    'the',
-    'concept',
-    'of'
-]
 # within all the data, each known letter, number, and special character, as a token
 chars = ''
 for data in raw_training_data:
@@ -144,19 +113,17 @@ for data in raw_testing_data:
         chars += ''.join(data)
     else:
         chars += data
-chars += ''.join(words)
+chars += ''.join('\n\'')
 # remove duplicate characters and converts the string into a sorted list
 chars = sorted(list(set(chars)))
-# all tokens
-vocabulary = chars + words
 
 # size of vocabuary
-vocab_size = len(vocabulary)
+vocab_size = len(chars)
 # create encoding mapping from characters to integers
 # and decoding mapping from integers to characters
 vocab_to_int = {}
 int_to_vocab = {}
-for i, ch in enumerate(vocabulary):
+for i, ch in enumerate(chars):
     vocab_to_int[ch] = i
     int_to_vocab[i] = ch
 
@@ -441,7 +408,7 @@ def batch(model, data):
         data_batch_index = torch.randint(len(data_batch) - BLOCK_SIZE, (1,))[0]
 
         # restart loop iteration if learning tokens of questions instead of answers
-        if encode('?"\nanswer: "i don\'t know')[0] in data_batch[data_batch_index:data_batch_index + BLOCK_SIZE]:
+        if '?"\nanswer: "i don\'t know' in decode(data_batch[data_batch_index:data_batch_index + BLOCK_SIZE]):
             # remove loss calculation involving newline characters at the front
             crop_front = 0
             for block_index in range(BLOCK_SIZE):
