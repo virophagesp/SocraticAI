@@ -12,7 +12,7 @@ BATCH_SIZE = 64
 # The maximum context length for predictions
 BLOCK_SIZE = 512
 # Maximum iterations of training
-MAX_ITERS = 1000
+MAX_ITERS = 2000
 # Beginning model's amount of iterations
 BEGIN_INTERATIONS = 0
 # Every 100 iterations of training, print loss and save stage
@@ -312,7 +312,6 @@ class GPTLanguageModel(nn.Module):
         # each token directly reads off the logits
         #  for the next token from a lookup table
         self.token_embedding_table = nn.Embedding(vocab_size, N_EMBD)
-        self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
         self.blocks = nn.Sequential(*[Block() for _ in range(N_LAYER)])
         self.FinalLayerNormal = nn.LayerNorm(N_EMBD)  # final layer norm
         self.lm_head = nn.Linear(N_EMBD, vocab_size)
@@ -336,11 +335,7 @@ class GPTLanguageModel(nn.Module):
 
         # context and targets are both (<= BLOCK_SIZE) tensor of integers
         token_embed = self.token_embedding_table(context)  # (<= BLOCK_SIZE, N_EMBD)
-        position_embed = self.position_embedding_table(
-            torch.arange(len(token_embed), device=DEVICE)
-        )  # (<= BLOCK_SIZE, N_EMBD)
-        logits = token_embed + position_embed  # (<= BLOCK_SIZE, N_EMBD)
-        logits = self.blocks(logits)  # (<= BLOCK_SIZE, N_EMBD)
+        logits = self.blocks(token_embed)  # (<= BLOCK_SIZE, N_EMBD)
         logits = self.FinalLayerNormal(logits)  # (<= BLOCK_SIZE, N_EMBD)
         logits = self.lm_head(logits)  # (<= BLOCK_SIZE, vocab_size)
 
@@ -351,24 +346,20 @@ class GPTLanguageModel(nn.Module):
 
         # at max only get the last BLOCK_SIZE elements of context for list of embedded tokens
         token_embed = self.token_embedding_table(context[-BLOCK_SIZE:])  # (<= BLOCK_SIZE, N_EMBD)
-        # the position embedding is constant in the generation loop if size is max BLOCK_SIZE
-        position_embed = self.position_embedding_table(
-            torch.arange(len(token_embed), device=DEVICE)
-        )  # (<= BLOCK_SIZE, N_EMBD)
         # add tokens embedding to position embedding to get logits
         inital_logits = None
         # context is initally (<= BLOCK_SIZE) array of indices in the current context
         while context.tolist()[-1] != vocab_to_int['"']:
             # add tokens embedding to position embedding to get logits
             if len(token_embed) == BLOCK_SIZE:
-                inital_logits = token_embed + position_embed  # (BLOCK_SIZE, N_EMBD)
+                inital_logits = token_embed  # (BLOCK_SIZE, N_EMBD)
             else:
                 if inital_logits is None:
-                    inital_logits = token_embed + position_embed  # (< BLOCK_SIZE, N_EMBD)
+                    inital_logits = token_embed  # (< BLOCK_SIZE, N_EMBD)
                 else:
                     inital_logits = torch.concat((
                         inital_logits,
-                        (token_embed[-1] + position_embed[-1]).unsqueeze(0)
+                        token_embed[-1].unsqueeze(0)
                     ))  # (<= BLOCK_SIZE, N_EMBD)
 
             # get the predictions focus only on the last time step
@@ -397,10 +388,6 @@ class GPTLanguageModel(nn.Module):
                     token_embed,
                     self.token_embedding_table(context_next_part)[0].unsqueeze(0)
                 ))
-                # reinitialize the position embedding to grow
-                position_embed = self.position_embedding_table(
-                    torch.arange(len(token_embed), device=DEVICE)
-                )  # (<= BLOCK_SIZE, N_EMBD)
 
         return context
 
