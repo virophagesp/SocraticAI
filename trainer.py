@@ -346,23 +346,19 @@ class GPTLanguageModel(nn.Module):
 
         # at max only get the last BLOCK_SIZE elements of context for list of embedded tokens
         token_embed = self.token_embedding_table(context[-BLOCK_SIZE:])  # (<= BLOCK_SIZE, N_EMBD)
-        # add tokens embedding to position embedding to get logits
+        # use tokens embedding to get logits and store here
         inital_logits = None
         # context is initally (<= BLOCK_SIZE) array of indices in the current context
         while context.tolist()[-1] != vocab_to_int['"']:
-            # add tokens embedding to position embedding to get logits
-            if len(token_embed) == BLOCK_SIZE:
-                inital_logits = token_embed  # (BLOCK_SIZE, N_EMBD)
+            # use tokens embedding to get logits
+            # and get the predictions focus only on the last time step
+            if len(token_embed) == BLOCK_SIZE or inital_logits is None:
+                inital_logits = token_embed  # (<= BLOCK_SIZE, N_EMBD)
             else:
-                if inital_logits is None:
-                    inital_logits = token_embed  # (< BLOCK_SIZE, N_EMBD)
-                else:
-                    inital_logits = torch.concat((
-                        inital_logits,
-                        token_embed[-1].unsqueeze(0)
-                    ))  # (<= BLOCK_SIZE, N_EMBD)
-
-            # get the predictions focus only on the last time step
+                inital_logits = torch.concat((
+                    inital_logits,
+                    token_embed[-1].unsqueeze(0)
+                ))  # (<= BLOCK_SIZE, N_EMBD)
             logits = self.blocks[0].forward_generate_front(inital_logits)  # (<= BLOCK_SIZE, N_EMBD)
             for index in range(1, N_LAYER-1):
                 logits = self.blocks[index].forward_generate(logits)  # (<= BLOCK_SIZE, N_EMBD)
