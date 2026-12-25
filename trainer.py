@@ -139,14 +139,18 @@ class Head(nn.Module):
         """  """
 
         super().__init__()
-        self.qkv = nn.Linear(N_EMBD, 3 * HEAD_SIZE, bias=False)
+        self.q = nn.Linear(N_EMBD, HEAD_SIZE, bias=False)
+        self.k = nn.Linear(N_EMBD, HEAD_SIZE, bias=False)
+        self.v = nn.Linear(N_EMBD, HEAD_SIZE, bias=False)
         self.tril = torch.tril(torch.ones(BLOCK_SIZE, BLOCK_SIZE))
 
     def forward(self, head_input):
         """  """
 
-        # split the merged qkv layer into separate query key and value
-        query, key, value = self.qkv(head_input).chunk(3, dim=-1) # all three are (<= BLOCK_SIZE, N_EMBD)
+        # get query key and value
+        query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
         # compute attention scores ("affinities")
         weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, N_EMBD) @ (N_EMBD, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = weight.masked_fill(
@@ -170,17 +174,20 @@ class Head(nn.Module):
         # no query key value caching
         if added_head_input is None:
             head_input = inital_head_input
-            # split the merged qkv layer into separate query key and value
-            query, key, value = self.qkv(head_input).chunk(3, dim=-1) # all three are (<= BLOCK_SIZE, HEAD_SIZE)
+            # get query key and value
+            query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
         # doesn't use but stores for later query key value caching
         elif prev_query.shape[0] == 0:
             head_input = torch.concat((
                 inital_head_input,
                 added_head_input
             ))  # (<= BLOCK_SIZE, N_EMBD)
-            # split the merged qkv layer into separate query key and value
-            front_logits = self.qkv(head_input) # (<= BLOCK_SIZE, 3 * HEAD_SIZE)
-            query, key, value = front_logits.chunk(3, dim=-1) # all three are (<= BLOCK_SIZE, HEAD_SIZE)
+            # get query key and value
+            query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
         # query key value caching
         else:
             query = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
@@ -190,8 +197,10 @@ class Head(nn.Module):
                 query[x] = prev_query[x]
                 key[x] = prev_key[x]
                 value[x] = prev_value[x]
-            added_logits = self.qkv(added_head_input)
-            added_query, added_key, added_value = added_logits.chunk(3, dim=-1) # all three are (1, HEAD_SIZE)
+            # get added query key and value
+            added_query = self.q(added_head_input) # (1, N_EMBD)
+            added_key = self.k(added_head_input) # (1, N_EMBD)
+            added_value = self.v(added_head_input) # (1, N_EMBD)
             query[-1] = added_query[0]
             key[-1] = added_key[0]
             value[-1] = added_value[0]
@@ -212,8 +221,10 @@ class Head(nn.Module):
     def forward_generate(self, head_input):
         """  """
 
-        # split the merged qkv layer into separate query key and value
-        query, key, value = self.qkv(head_input).chunk(3, dim=-1) # all three are (<= BLOCK_SIZE, HEAD_SIZE)
+        # get query key and value
+        query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
         # compute attention scores ("affinities")
         weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = weight.masked_fill(
@@ -227,8 +238,8 @@ class Head(nn.Module):
     def forward_generate_end(self, head_input, key, value):
         """  """
 
-        # split the merged qkv layer into just query
-        query = (self.qkv(head_input).chunk(3, dim=-1))[0] # query is (HEAD_SIZE)
+        # get query from q layer
+        query = self.q(head_input) # query is (HEAD_SIZE)
         # compute attention scores ("affinities")
         weight = (query @ key.transpose(-2, -1)) * HEAD_SIZE**-0.5  # (HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE)
         weight = weight.masked_fill(
@@ -316,8 +327,8 @@ class MultiHeadAttention(nn.Module):
         output = self.LayerNormal(logits) # (<= BLOCK_SIZE, N_EMBD)
         kv = []
         for h in range(N_HEAD):
-            # split the merged qkv layer into key and value
-            kv.append(self.heads[h].qkv(output).chunk(3, dim=-1)[1:]) # both are (<= BLOCK_SIZE, N_EMBD)
+            # get key and value
+            kv.append((self.heads[h].k(output), self.heads[h].v(output))) # both are (<= BLOCK_SIZE, N_EMBD)
         output = torch.cat([self.heads[h].forward_generate_end(output[-1, :], kv[h][0], kv[h][1]) for h in range(N_HEAD)], dim=-1) # (N_EMBD)
         output = self.project(output) # (N_EMBD)
         return output
