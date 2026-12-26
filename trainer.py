@@ -235,11 +235,13 @@ class Head(nn.Module):
         # perform the weighted aggregation of the values
         return weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, HEAD_SIZE) -> (<= BLOCK_SIZE, HEAD_SIZE)
 
-    def forward_generate_end(self, head_input, key, value):
+    def forward_generate_end(self, head_input):
         """  """
 
-        # get query from q layer
-        query = self.q(head_input) # query is (HEAD_SIZE)
+        # get query of last layer and the entirety of the key and value
+        query = self.q(head_input[-1, :]) # (HEAD_SIZE)
+        key = self.k(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+        value = self.v(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
         # compute attention scores ("affinities")
         weight = (query @ key.transpose(-2, -1)) * HEAD_SIZE**-0.5  # (HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE)
         weight = weight.masked_fill(
@@ -325,11 +327,7 @@ class MultiHeadAttention(nn.Module):
         """  """
 
         output = self.LayerNormal(logits) # (<= BLOCK_SIZE, N_EMBD)
-        kv = []
-        for h in range(N_HEAD):
-            # get key and value
-            kv.append((self.heads[h].k(output), self.heads[h].v(output))) # both are (<= BLOCK_SIZE, N_EMBD)
-        output = torch.cat([self.heads[h].forward_generate_end(output[-1, :], kv[h][0], kv[h][1]) for h in range(N_HEAD)], dim=-1) # (N_EMBD)
+        output = torch.cat([self.heads[h].forward_generate_end(output) for h in range(N_HEAD)], dim=-1) # (N_EMBD)
         output = self.project(output) # (N_EMBD)
         return output
 
