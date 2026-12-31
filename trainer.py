@@ -186,10 +186,9 @@ class Head(nn.Module):
             query = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
             key = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
             value = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
-            for x in range(prev_query.shape[0]):
-                query[x] = prev_query[x]
-                key[x] = prev_key[x]
-                value[x] = prev_value[x]
+            query[:prev_query.shape[0], :] = prev_query
+            key[:prev_query.shape[0], :] = prev_key
+            value[:prev_query.shape[0], :] = prev_value
             # get added query key and value
             added_query = self.q(added_head_input) # (1, N_EMBD)
             added_key = self.k(added_head_input) # (1, N_EMBD)
@@ -462,8 +461,7 @@ class GPTLanguageModel(nn.Module):
 
             if len(token_embed) == BLOCK_SIZE:
                 # shift list of embedded tokens and add the one for context_next_part
-                for looper in range(1, BLOCK_SIZE):
-                    token_embed[looper - 1] = token_embed[looper]
+                token_embed[:BLOCK_SIZE - 1] = token_embed[1:]
                 token_embed[BLOCK_SIZE - 1] = self.token_embedding_table(context_next_part)
                 front_queries = front_queries[:, 1:]
                 front_keys = front_keys[:, 1:]
