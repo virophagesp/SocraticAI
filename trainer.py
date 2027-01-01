@@ -481,12 +481,12 @@ class GPTLanguageModel(nn.Module):
 
             if len(token_embed) == BLOCK_SIZE:
                 # shift list of embedded tokens and add the one for context_next_part
-                token_embed[:BLOCK_SIZE - 1] = token_embed[1:]
+                token_embed[:BLOCK_SIZE - 1] = token_embed[1:].clone()
                 token_embed[BLOCK_SIZE - 1] = self.token_embedding_table(context_next_part)
                 front_queries = front_queries[:, 1:]
                 front_keys = front_keys[:, 1:]
                 front_values = front_values[:, 1:]
-                front_weights = front_weights[:, 1:]
+                front_weights = front_weights[:, 1:, 1:]
             else:
                 # add next token to the token embedding
                 token_embed = torch.concat((
