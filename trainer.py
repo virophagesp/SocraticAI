@@ -167,7 +167,8 @@ class Head(nn.Module):
         added_head_input=None,
         prev_query=None,
         prev_key=None,
-        prev_value=None
+        prev_value=None,
+        prev_weight=None
     ):
         """  """
 
@@ -181,6 +182,9 @@ class Head(nn.Module):
             query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
             key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
             value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            # prepare to compute attention scores ("affinities")
+            weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
+            next_weight = weight  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
         # query key value caching
         else:
             query = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
@@ -196,8 +200,15 @@ class Head(nn.Module):
             query[-1] = added_query[0]
             key[-1] = added_key[0]
             value[-1] = added_value[0]
+            # prepare to compute new and get old attention scores ("affinities")
+            weight = torch.empty((prev_query.shape[0]+1, prev_query.shape[0]+1))
+            weight[:prev_query.shape[0], :prev_query.shape[0]] = prev_weight
+            next_weight_row = query[:prev_query.shape[0]-1] @ added_key[0] * HEAD_SIZE**-0.5 # (<= BLOCK_SIZE - 1, HEAD_SIZE) @ (HEAD_SIZE) -> (<= BLOCK_SIZE - 1)
+            next_weight_collum = added_query[0] @ key.transpose(-2, -1) * HEAD_SIZE**-0.5 # (HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE)
+            weight[:prev_query.shape[0]-1, -1] = next_weight_row
+            weight[-1] = next_weight_collum
+            next_weight = weight
         # compute attention scores ("affinities")
-        weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = weight.masked_fill(
             self.tril[:len(weight), :len(weight)] == 0,
             float('-inf')
@@ -205,7 +216,7 @@ class Head(nn.Module):
         weight = F.softmax(weight, dim=-1)  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
         # perform the weighted aggregation of the values
         forward = weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, HEAD_SIZE) -> (<= BLOCK_SIZE, HEAD_SIZE)
-        return forward, query, key, value
+        return forward, query, key, value, next_weight
 
     def forward_generate(self, head_input):
         """  """
@@ -267,7 +278,8 @@ class MultiHeadAttention(nn.Module):
         added_logits=None,
         prev_queries=None,
         prev_keys=None,
-        prev_values=None
+        prev_values=None,
+        prev_weights=None
     ):
         """  """
 
@@ -277,24 +289,28 @@ class MultiHeadAttention(nn.Module):
         next_queries_list = []
         next_keys_list = []
         next_values_list = []
+        next_weights_list = []
         for h in range(N_HEAD):
-            output, query, key, value = self.heads[h].forward_generate_front(
+            output, query, key, value, weight = self.heads[h].forward_generate_front(
                 inital_output,
                 added_output,
                 prev_queries[h],
                 prev_keys[h],
-                prev_values[h]
+                prev_values[h],
+                prev_weights[h]
             )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE)
             output_list.append(output)
             next_queries_list.append(query)
             next_keys_list.append(key)
             next_values_list.append(value)
+            next_weights_list.append(weight)
         output = torch.cat(output_list, dim=-1) # (<= BLOCK_SIZE, N_EMBD)
         next_queries = torch.stack(next_queries_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         next_keys = torch.stack(next_keys_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         next_values = torch.stack(next_values_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
+        next_weights = torch.stack(next_weights_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         output = self.project(output) # (<= BLOCK_SIZE, N_EMBD)
-        return output, next_queries, next_keys, next_values
+        return output, next_queries, next_keys, next_values, next_weights
 
     def forward_generate(self, logits):
         """  """
@@ -343,17 +359,19 @@ class Block(nn.Module):
         added_logits=None,
         prev_queries=None,
         prev_keys=None,
-        prev_values=None
+        prev_values=None,
+        prev_weights=None
     ):
         """  """
 
         # apply multihead attention
-        forward_logits, next_queries, next_keys, next_values = self.SelfAttention.forward_generate_front(
+        forward_logits, next_queries, next_keys, next_values, next_weights = self.SelfAttention.forward_generate_front(
             logits,
             added_logits,
             prev_queries,
             prev_keys,
-            prev_values
+            prev_values,
+            prev_weights
         )  # (<= BLOCK_SIZE, N_EMBD), 3 * (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         inital_logits = torch.concat((
             logits,
@@ -362,7 +380,7 @@ class Block(nn.Module):
         logits = inital_logits + forward_logits  # (<= BLOCK_SIZE, N_EMBD)
         # apply feed forward
         logits = logits + self.FeedFoward(logits)  # (<= BLOCK_SIZE, N_EMBD)
-        return inital_logits, logits, next_queries, next_keys, next_values
+        return inital_logits, logits, next_queries, next_keys, next_values, next_weights
 
     def forward_generate(self, logits):
         """  """
@@ -432,6 +450,7 @@ class GPTLanguageModel(nn.Module):
         front_queries = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
         front_keys = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
         front_values = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
+        front_weights = torch.empty((N_HEAD, 0, 0))  # (N_HEAD, 0, 0)
         # context is initally (<= BLOCK_SIZE) array of indices in the current context
         while context.tolist()[-1] != vocab_to_int['"']:
             # use tokens embedding to get logits
@@ -439,13 +458,14 @@ class GPTLanguageModel(nn.Module):
             if len(token_embed) == BLOCK_SIZE or inital_logits is None:
                 inital_logits = token_embed[:len(token_embed)-1]  # (<= BLOCK_SIZE, N_EMBD)
             # query key value caching
-            inital_logits, logits, front_queries, front_keys, front_values = self.blocks[0].forward_generate_front(
+            inital_logits, logits, front_queries, front_keys, front_values, front_weights = self.blocks[0].forward_generate_front(
                 inital_logits,
                 token_embed[-1].unsqueeze(0),
                 front_queries,
                 front_keys,
-                front_values
-            )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, N_EMBD), 3 * (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
+                front_values,
+                front_weights
+            )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, N_EMBD), 3 * (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE), (N_HEAD, <= BLOCK_SIZE, <= BLOCK_SIZE)
             for index in range(1, N_LAYER-1):
                 logits = self.blocks[index].forward_generate(logits)  # (<= BLOCK_SIZE, N_EMBD)
             logits = self.blocks[N_LAYER-1].forward_generate_end(logits)  # (N_EMBD)
@@ -466,6 +486,7 @@ class GPTLanguageModel(nn.Module):
                 front_queries = front_queries[:, 1:]
                 front_keys = front_keys[:, 1:]
                 front_values = front_values[:, 1:]
+                front_weights = front_weights[:, 1:]
             else:
                 # add next token to the token embedding
                 token_embed = torch.concat((
