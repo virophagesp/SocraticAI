@@ -163,8 +163,8 @@ class Head(nn.Module):
 
     def forward_generate_front(
         self,
-        inital_head_input,
-        added_head_input=None,
+        inital_head_input_length,
+        added_head_input,
         prev_query=None,
         prev_key=None,
         prev_value=None,
@@ -174,22 +174,18 @@ class Head(nn.Module):
 
         # doesn't use but stores for future iterations to use query key value caching
         if prev_query.shape[0] == 0:
-            head_input = torch.concat((
-                inital_head_input,
-                added_head_input
-            ))  # (<= BLOCK_SIZE, N_EMBD)
             # get query key and value
-            query = self.q(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
-            key = self.k(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
-            value = self.v(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+            query = self.q(added_head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+            key = self.k(added_head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+            value = self.v(added_head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
             # prepare to compute attention scores ("affinities")
             weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
             next_weight = weight  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
         # query key value caching
         else:
-            query = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
-            key = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
-            value = torch.empty((len(inital_head_input) + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
+            query = torch.empty((inital_head_input_length + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
+            key = torch.empty((inital_head_input_length + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
+            value = torch.empty((inital_head_input_length + len(added_head_input), HEAD_SIZE))  # (<= BLOCK_SIZE, HEAD_SIZE)
             query[:prev_query.shape[0], :] = prev_query
             key[:prev_query.shape[0], :] = prev_key
             value[:prev_query.shape[0], :] = prev_value
@@ -275,7 +271,6 @@ class MultiHeadAttention(nn.Module):
     def forward_generate_front(
         self,
         logits,
-        added_logits=None,
         prev_queries=None,
         prev_keys=None,
         prev_values=None,
@@ -283,8 +278,10 @@ class MultiHeadAttention(nn.Module):
     ):
         """  """
 
-        inital_output = self.LayerNormal(logits) # (<= BLOCK_SIZE, N_EMBD)
-        added_output = self.LayerNormal(added_logits) # (<= BLOCK_SIZE, N_EMBD)
+        if prev_queries[0].shape[0] == 0:
+            added_output = self.LayerNormal(logits)  # (<= BLOCK_SIZE, N_EMBD)
+        else:
+            added_output = self.LayerNormal(logits[-1].unsqueeze(0)) # (1, N_EMBD)
         output_list = []
         next_queries_list = []
         next_keys_list = []
@@ -292,7 +289,7 @@ class MultiHeadAttention(nn.Module):
         next_weights_list = []
         for h in range(N_HEAD):
             output, query, key, value, weight = self.heads[h].forward_generate_front(
-                inital_output,
+                len(logits)-1,
                 added_output,
                 prev_queries[h],
                 prev_keys[h],
@@ -356,7 +353,6 @@ class Block(nn.Module):
     def forward_generate_front(
         self,
         logits,
-        added_logits=None,
         prev_queries=None,
         prev_keys=None,
         prev_values=None,
@@ -367,20 +363,15 @@ class Block(nn.Module):
         # apply multihead attention
         forward_logits, next_queries, next_keys, next_values, next_weights = self.SelfAttention.forward_generate_front(
             logits,
-            added_logits,
             prev_queries,
             prev_keys,
             prev_values,
             prev_weights
         )  # (<= BLOCK_SIZE, N_EMBD), 3 * (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
-        inital_logits = torch.concat((
-            logits,
-            added_logits
-        ))  # (<= BLOCK_SIZE, N_EMBD)
-        logits = inital_logits + forward_logits  # (<= BLOCK_SIZE, N_EMBD)
+        logits = logits + forward_logits  # (<= BLOCK_SIZE, N_EMBD)
         # apply feed forward
         logits = logits + self.FeedFoward(logits)  # (<= BLOCK_SIZE, N_EMBD)
-        return inital_logits, logits, next_queries, next_keys, next_values, next_weights
+        return logits, next_queries, next_keys, next_values, next_weights
 
     def forward_generate(self, logits):
         """  """
@@ -444,23 +435,17 @@ class GPTLanguageModel(nn.Module):
 
         # at max only get the last BLOCK_SIZE elements of context for list of embedded tokens
         token_embed = self.token_embedding_table(context[-BLOCK_SIZE:])  # (<= BLOCK_SIZE, N_EMBD)
-        # when using tokens embedding to get initial logits, store here
-        inital_logits = None
-        # when using forward_generate_front to get next logits and hasn't reached max context length of BLOCK_SIZE, store here
+        # when using forward_generate_front to get next logits, store here
         front_queries = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
         front_keys = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
         front_values = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
         front_weights = torch.empty((N_HEAD, 0, 0))  # (N_HEAD, 0, 0)
         # context is initally (<= BLOCK_SIZE) array of indices in the current context
         while context.tolist()[-1] != vocab_to_int['"']:
-            # use tokens embedding to get logits
-            # and get the predictions focus only on the last time step
-            if len(token_embed) == BLOCK_SIZE or inital_logits is None:
-                inital_logits = token_embed[:len(token_embed)-1]  # (<= BLOCK_SIZE, N_EMBD)
+            logits = token_embed
             # query key value caching
-            inital_logits, logits, front_queries, front_keys, front_values, front_weights = self.blocks[0].forward_generate_front(
-                inital_logits,
-                token_embed[-1].unsqueeze(0),
+            logits, front_queries, front_keys, front_values, front_weights = self.blocks[0].forward_generate_front(
+                logits,
                 front_queries,
                 front_keys,
                 front_values,
