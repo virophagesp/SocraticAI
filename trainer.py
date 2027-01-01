@@ -148,18 +148,18 @@ class Head(nn.Module):
         """  """
 
         # get query key and value
-        query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
-        key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
-        value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        query = self.q(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+        key = self.k(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+        value = self.v(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
         # compute attention scores ("affinities")
-        weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, N_EMBD) @ (N_EMBD, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
+        weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = weight.masked_fill(
             self.tril[:len(weight), :len(weight)] == 0,
             float('-inf')
         )  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = F.softmax(weight, dim=-1)  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
         # perform the weighted aggregation of the values
-        return weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, N_EMBD) -> (<= BLOCK_SIZE, N_EMBD)
+        return weight @ value  # (<= BLOCK_SIZE, <= BLOCK_SIZE) @ (<= BLOCK_SIZE, HEAD_SIZE) -> (<= BLOCK_SIZE, HEAD_SIZE)
 
     def forward_generate_front(
         self,
@@ -179,9 +179,9 @@ class Head(nn.Module):
                 added_head_input
             ))  # (<= BLOCK_SIZE, N_EMBD)
             # get query key and value
-            query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
-            key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
-            value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
+            query = self.q(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+            key = self.k(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+            value = self.v(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
             # prepare to compute attention scores ("affinities")
             weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
             next_weight = weight  # (<= BLOCK_SIZE, <= BLOCK_SIZE)
@@ -222,9 +222,9 @@ class Head(nn.Module):
         """  """
 
         # get query key and value
-        query = self.q(head_input) # (<= BLOCK_SIZE, N_EMBD)
-        key = self.k(head_input) # (<= BLOCK_SIZE, N_EMBD)
-        value = self.v(head_input) # (<= BLOCK_SIZE, N_EMBD)
+        query = self.q(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+        key = self.k(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
+        value = self.v(head_input) # (<= BLOCK_SIZE, HEAD_SIZE)
         # compute attention scores ("affinities")
         weight = query @ key.transpose(-2, -1) * HEAD_SIZE**-0.5  # (<= BLOCK_SIZE, HEAD_SIZE) @ (HEAD_SIZE, <= BLOCK_SIZE) -> (<= BLOCK_SIZE, <= BLOCK_SIZE)
         weight = weight.masked_fill(
@@ -298,7 +298,7 @@ class MultiHeadAttention(nn.Module):
                 prev_keys[h],
                 prev_values[h],
                 prev_weights[h]
-            )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE)
+            )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, <= BLOCK_SIZE)
             output_list.append(output)
             next_queries_list.append(query)
             next_keys_list.append(key)
@@ -308,7 +308,7 @@ class MultiHeadAttention(nn.Module):
         next_queries = torch.stack(next_queries_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         next_keys = torch.stack(next_keys_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
         next_values = torch.stack(next_values_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
-        next_weights = torch.stack(next_weights_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
+        next_weights = torch.stack(next_weights_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, <= BLOCK_SIZE)
         output = self.project(output) # (<= BLOCK_SIZE, N_EMBD)
         return output, next_queries, next_keys, next_values, next_weights
 
