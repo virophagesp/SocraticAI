@@ -194,9 +194,9 @@ class Head(nn.Module):
             key[:prev_query.shape[0], :] = prev_key
             value[:prev_query.shape[0], :] = prev_value
             # get added query key and value
-            added_query = self.q(added_head_input) # (1, N_EMBD)
-            added_key = self.k(added_head_input) # (1, N_EMBD)
-            added_value = self.v(added_head_input) # (1, N_EMBD)
+            added_query = self.q(added_head_input) # (1, HEAD_SIZE)
+            added_key = self.k(added_head_input) # (1, HEAD_SIZE)
+            added_value = self.v(added_head_input) # (1, HEAD_SIZE)
             query[-1] = added_query[0]
             key[-1] = added_key[0]
             value[-1] = added_value[0]
