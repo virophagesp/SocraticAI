@@ -283,12 +283,8 @@ class MultiHeadAttention(nn.Module):
         else:
             added_output = self.LayerNormal(logits[-1].unsqueeze(0)) # (1, N_EMBD)
         output_list = []
-        next_queries_list = []
-        next_keys_list = []
-        next_values_list = []
-        next_weights_list = []
         for h in range(N_HEAD):
-            output, query, key, value, weight = self.heads[h].forward_generate_front(
+            output, prev_queries[h], prev_keys[h], prev_values[h], prev_weights[h] = self.heads[h].forward_generate_front(
                 len(logits)-1,
                 added_output,
                 prev_queries[h],
@@ -297,17 +293,9 @@ class MultiHeadAttention(nn.Module):
                 prev_weights[h]
             )  # (<= BLOCK_SIZE, N_EMBD), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, HEAD_SIZE), (<= BLOCK_SIZE, <= BLOCK_SIZE)
             output_list.append(output)
-            next_queries_list.append(query)
-            next_keys_list.append(key)
-            next_values_list.append(value)
-            next_weights_list.append(weight)
         output = torch.cat(output_list, dim=-1) # (<= BLOCK_SIZE, N_EMBD)
-        next_queries = torch.stack(next_queries_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
-        next_keys = torch.stack(next_keys_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
-        next_values = torch.stack(next_values_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, HEAD_SIZE)
-        next_weights = torch.stack(next_weights_list, dim=0) # (N_HEAD, <= BLOCK_SIZE, <= BLOCK_SIZE)
         output = self.project(output) # (<= BLOCK_SIZE, N_EMBD)
-        return output, next_queries, next_keys, next_values, next_weights
+        return output, prev_queries, prev_keys, prev_values, prev_weights
 
     def forward_generate(self, logits):
         """  """
@@ -436,10 +424,15 @@ class GPTLanguageModel(nn.Module):
         # at max only get the last BLOCK_SIZE elements of context for list of embedded tokens
         token_embed = self.token_embedding_table(context[-BLOCK_SIZE:])  # (<= BLOCK_SIZE, N_EMBD)
         # when using forward_generate_front to get next logits, store here
-        front_queries = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
-        front_keys = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
-        front_values = torch.empty((N_HEAD, 0, HEAD_SIZE))  # (N_HEAD, 0, HEAD_SIZE)
-        front_weights = torch.empty((N_HEAD, 0, 0))  # (N_HEAD, 0, 0)
+        front_queries = []
+        front_keys = []
+        front_values = []
+        front_weights = []
+        for looper in range(N_HEAD):
+            front_queries.append(torch.empty((0, HEAD_SIZE)))  # (0, HEAD_SIZE)
+            front_keys.append(torch.empty((0, HEAD_SIZE)))  # (0, HEAD_SIZE)
+            front_values.append(torch.empty((0, HEAD_SIZE)))  # (0, HEAD_SIZE)
+            front_weights.append(torch.empty((0, 0)))  # (0, 0)
         # context is initally (<= BLOCK_SIZE) array of indices in the current context
         while context.tolist()[-1] != vocab_to_int['"']:
             logits = token_embed
@@ -468,10 +461,12 @@ class GPTLanguageModel(nn.Module):
                 # shift list of embedded tokens and add the one for context_next_part
                 token_embed[:BLOCK_SIZE - 1] = token_embed[1:].clone()
                 token_embed[BLOCK_SIZE - 1] = self.token_embedding_table(context_next_part)
-                front_queries = front_queries[:, 1:]
-                front_keys = front_keys[:, 1:]
-                front_values = front_values[:, 1:]
-                front_weights = front_weights[:, 1:, 1:]
+                # trim first element in each cached value
+                for looper in range(N_HEAD):
+                    front_queries[looper] = front_queries[looper][1:]
+                    front_keys[looper] = front_keys[looper][1:]
+                    front_values[looper] = front_values[looper][1:]
+                    front_weights[looper] = front_weights[looper][1:, 1:]
             else:
                 # add next token to the token embedding
                 token_embed = torch.concat((
